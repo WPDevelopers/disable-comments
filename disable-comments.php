@@ -4,7 +4,7 @@
  * Plugin Name: Disable Comments
  * Plugin URI: https://wordpress.org/plugins/disable-comments/
  * Description: Allows administrators to globally disable comments on their site. Comments can be disabled according to post type. You could bulk delete comments using Tools.
- * Version: 2.9.2
+ * Version: 2.9.3
  * Author: WPDeveloper
  * Author URI: https://wpdeveloper.com
  * License: GPL-3.0+
@@ -110,7 +110,7 @@ class Disable_Comments {
 	}
 
 	function __construct() {
-		define('DC_VERSION', '2.9.2');
+		define('DC_VERSION', '2.9.3');
 		define('DC_PLUGIN_SLUG', 'disable_comments_settings');
 		define('DC_PLUGIN_ROOT_PATH', dirname(__FILE__));
 		define('DC_PLUGIN_VIEWS_PATH', DC_PLUGIN_ROOT_PATH . '/views/');
@@ -336,6 +336,8 @@ class Disable_Comments {
 				'send.wpinsight.com',
 				esc_url('https://wpinsight.com/privacy-policy/')
 			),
+			// Where "No Thanks" points people to change their mind.
+			'settings_url' => $this->settings_page_url() . '#advancedSettings',
 		));
 		$tracker->init();
 	}
@@ -1672,6 +1674,13 @@ class Disable_Comments {
 			add_filter('rest_pre_insert_comment', array($this, 'reject_blocked_comment_type_rest'), 20, 2);
 		}
 
+		// The comments_open/pings_open filters close comments, but any filter
+		// that runs after ours can open them again. These two re-check at the
+		// moment of saving, last of all, so a closed post stays closed no
+		// matter what another plugin returned. See refuse_reopened_submission().
+		add_filter('pre_comment_approved', array($this, 'refuse_reopened_submission'), PHP_INT_MAX, 2);
+		add_filter('rest_pre_insert_comment', array($this, 'refuse_reopened_rest_submission'), PHP_INT_MAX, 2);
+
 		// These can happen later.
 		add_action('wp_loaded', array($this, 'init_wploaded_filters'));
 		// Disable "Latest comments" block in Gutenberg.
@@ -1891,6 +1900,8 @@ class Disable_Comments {
 			return array(); // Default: all special comment types disabled
 		}
 
+		$allowed = $this->with_companion_comment_types($this->options['allowed_comment_types']);
+
 		// A type ticked on both lists is a contradiction: "keep this working
 		// where comments are off" and "close this where comments are on". The
 		// blocklist wins - this is a plugin for switching comments off, so the
@@ -1899,10 +1910,48 @@ class Disable_Comments {
 		// report cannot end up disagreeing with each other.
 		$blocked = $this->get_blocked_comment_types();
 		if (empty($blocked)) {
-			return $this->options['allowed_comment_types'];
+			return $allowed;
 		}
 
-		return array_values(array_diff($this->options['allowed_comment_types'], $blocked));
+		return array_values(array_diff($allowed, $blocked));
+	}
+
+	/**
+	 * Add the comment types that cannot work without one already listed.
+	 *
+	 * WordPress 7.2 stores emoji reactions on block editor notes as comments
+	 * of type "reaction", each one a child of a "note". A reaction cannot
+	 * exist without its note, so a list that names "note" means its reactions
+	 * too. Without this, allowing notes left every reaction refused over REST
+	 * (adding one and taking one back), and the delete tool, which spares
+	 * allowed types, removed the reactions from notes it kept.
+	 *
+	 * Applied to both the allowlist and the blocklist, so closing notes closes
+	 * their reactions as well. The stored options are left as saved.
+	 *
+	 * @since 2.9.3
+	 * @param array $types Comment type slugs.
+	 * @return array The same list, with companions added.
+	 */
+	private function with_companion_comment_types($types) {
+		$types      = array_values((array) $types);
+		$companions = array(
+			'note' => array('reaction'),
+		);
+
+		foreach ($companions as $type => $extra) {
+			if (!in_array($type, $types, true)) {
+				continue;
+			}
+
+			foreach ($extra as $companion) {
+				if (!in_array($companion, $types, true)) {
+					$types[] = $companion;
+				}
+			}
+		}
+
+		return $types;
 	}
 
 	/**
@@ -1943,7 +1992,7 @@ class Disable_Comments {
 		if (!isset($this->options['blocked_comment_types']) || !is_array($this->options['blocked_comment_types'])) {
 			return array(); // Default: nothing is closed by type
 		}
-		return $this->options['blocked_comment_types'];
+		return $this->with_companion_comment_types($this->options['blocked_comment_types']);
 	}
 
 	/**
@@ -2099,6 +2148,310 @@ class Disable_Comments {
 	}
 
 	/**
+	 * Which public entry point is submitting this comment, if any.
+	 *
+	 * Only the entry points core gates with comments_open() or pings_open()
+	 * are named: the comment form, XML-RPC (wp.newComment and pingbacks) and
+	 * trackbacks. Everything else reaching wp_new_comment() is left alone on
+	 * purpose. An admin replying from the Comments screen passes core's
+	 * edit_post check, not comments_open(), and code that adds comments of
+	 * its own never asked whether comments were open in the first place.
+	 * Refusing those would close things this plugin has never closed.
+	 *
+	 * The REST API is handled separately, in refuse_reopened_rest_submission().
+	 *
+	 * @since 2.9.3
+	 * @param array $commentdata Comment data on its way to the database.
+	 * @return string Blocked-attempt vector ('comment' or 'trackback'), or ''.
+	 */
+	private function get_submission_vector($commentdata) {
+		// The REST controller calls wp_allow_comment() too. It has its own
+		// guard, which also knows to leave notes alone.
+		if (defined('REST_REQUEST') && REST_REQUEST) {
+			return '';
+		}
+
+		$type = $this->normalize_comment_type(isset($commentdata['comment_type']) ? $commentdata['comment_type'] : '');
+
+		// wp-trackback.php fires this just before its own pings_open() check.
+		if (did_action('pre_trackback_post') && 'trackback' === $type) {
+			return 'trackback';
+		}
+
+		// wp.newComment and pingback.ping both announce themselves here
+		// before they call wp_new_comment().
+		if (did_action('xmlrpc_call')) {
+			return ('pingback' === $type) ? 'trackback' : 'comment';
+		}
+
+		// wp_handle_comment_submission() fires this after its comments_open()
+		// check passed, which is exactly the case this guard exists for.
+		if (did_action('pre_comment_on_post')) {
+			return 'comment';
+		}
+
+		return '';
+	}
+
+	/**
+	 * Should a submission to a post this plugin closes be refused?
+	 *
+	 * Reaching this point means core already asked comments_open() (or
+	 * pings_open()) and got true. If this plugin's settings close the post
+	 * anyway, something that ran after our filter reopened it.
+	 *
+	 * is_disabled_for_post() already lets excluded roles and posts an "enable"
+	 * rule keeps open through. Allow-listed comment types pass too, because
+	 * the allowlist is the setting that says "keep these working".
+	 *
+	 * @since 2.9.3
+	 * @param array $commentdata Comment data on its way to the database.
+	 * @return bool True to refuse.
+	 */
+	private function is_reopened_submission($commentdata) {
+		$post_id = isset($commentdata['comment_post_ID']) ? (int) $commentdata['comment_post_ID'] : 0;
+
+		if ($post_id < 1) {
+			return false;
+		}
+
+		$type = $this->normalize_comment_type(isset($commentdata['comment_type']) ? $commentdata['comment_type'] : '');
+
+		if ($this->is_comment_type_allowed($type)) {
+			return false;
+		}
+
+		if (!$this->is_disabled_for_post($post_id)) {
+			return false;
+		}
+
+		/**
+		 * Let a submission through to a post Disable Comments closes.
+		 *
+		 * Filters on comments_open and pings_open that run after Disable
+		 * Comments can show the comment form again, but submissions to a post
+		 * these settings close are still refused. Code that reopens comments
+		 * on purpose (a forum or membership plugin on its own pages, say)
+		 * returns true here to have them accepted.
+		 *
+		 * @since 2.9.3
+		 * @param bool  $allow       Whether to accept the submission. Default false.
+		 * @param int   $post_id     Post the submission is for.
+		 * @param array $commentdata Comment data on its way to the database.
+		 */
+		return !apply_filters('disable_comments_allow_submission', false, $post_id, $commentdata);
+	}
+
+	/**
+	 * Refuse a comment, pingback or trackback to a post that other code reopened.
+	 *
+	 * Hooked on pre_comment_approved at PHP_INT_MAX, so it runs inside
+	 * wp_allow_comment() after every other approval filter. Returning a
+	 * WP_Error there stops wp_new_comment() before anything is saved, and each
+	 * caller turns it into its own normal refusal: a 403 page for the form, an
+	 * XML-RPC fault, a trackback error response.
+	 *
+	 * @since 2.9.3
+	 * @param int|string|WP_Error $approved    Approval status so far.
+	 * @param array               $commentdata Comment data.
+	 * @return int|string|WP_Error
+	 */
+	public function refuse_reopened_submission($approved, $commentdata) {
+		// Already refused by something else: keep their error.
+		if (is_wp_error($approved) || !is_array($commentdata)) {
+			return $approved;
+		}
+
+		$vector = $this->get_submission_vector($commentdata);
+
+		if ('' === $vector || !$this->is_reopened_submission($commentdata)) {
+			return $approved;
+		}
+
+		$this->count_blocked_attempt($vector);
+
+		$message = ('trackback' === $vector)
+			? __('Sorry, trackbacks and pingbacks are closed for this item.', 'disable-comments')
+			: __('Sorry, comments are closed for this item.', 'disable-comments');
+
+		// An integer, not array('status' => 403): wp-comments-post.php reads
+		// the error data as the HTTP status to send.
+		return new WP_Error('comment_closed', $message, 403);
+	}
+
+	/**
+	 * Refuse a REST-created comment to a post that other code reopened.
+	 *
+	 * The REST controller checks comments_open() in its permission callback,
+	 * so a later filter reopens this path too. Notes and reactions are skipped:
+	 * core never asks comments_open() for them, so this plugin has never
+	 * closed them through that filter, and refusing them here would break the
+	 * block editor's notes.
+	 *
+	 * @since 2.9.3
+	 * @param array|WP_Error|mixed $prepared_comment Comment data prepared for the database.
+	 * @param WP_REST_Request      $request          The request.
+	 * @return array|WP_Error|mixed
+	 */
+	public function refuse_reopened_rest_submission($prepared_comment, $request) {
+		if (!is_array($prepared_comment)) {
+			return $prepared_comment;
+		}
+
+		$type = $this->normalize_comment_type(isset($prepared_comment['comment_type']) ? $prepared_comment['comment_type'] : '');
+
+		if (in_array($type, array('note', 'reaction'), true)) {
+			return $prepared_comment;
+		}
+
+		if (!$this->is_reopened_submission($prepared_comment)) {
+			return $prepared_comment;
+		}
+
+		$this->count_blocked_attempt('rest');
+
+		return new WP_Error(
+			'rest_comment_closed',
+			__('Sorry, comments are closed for this item.', 'disable-comments'),
+			array('status' => 403)
+		);
+	}
+
+	/**
+	 * Callbacks that run after this plugin on comments_open and pings_open.
+	 *
+	 * Any of them can turn this plugin's false back into true. The list is what
+	 * WordPress has registered in the current request, so code that only hooks
+	 * in on the front end shows up in the theme scan, which runs there, and may
+	 * be missing from an admin screen.
+	 *
+	 * @since 2.9.3
+	 * @return array List of readable callback names, each with where it is defined when that is a plugin, mu-plugin or theme.
+	 */
+	public function get_comment_status_overrides() {
+		global $wp_filter;
+
+		$found = array();
+
+		foreach (array('comments_open', 'pings_open') as $hook) {
+			if (empty($wp_filter[$hook]) || !($wp_filter[$hook] instanceof WP_Hook)) {
+				continue;
+			}
+
+			$after_ours = false;
+
+			// WP_Hook keeps priorities sorted and callbacks in the order they
+			// were added, so everything after our own callback runs after it.
+			foreach ($wp_filter[$hook]->callbacks as $callbacks) {
+				foreach ($callbacks as $callback) {
+					if (is_array($callback['function']) && $this === $callback['function'][0] && 'filter_comment_status' === $callback['function'][1]) {
+						$after_ours = true;
+						continue;
+					}
+
+					if ($after_ours) {
+						$label = $this->describe_callback($callback['function']);
+						if ('' !== $label) {
+							$found[$label] = true;
+						}
+					}
+				}
+			}
+		}
+
+		return array_keys($found);
+	}
+
+	/**
+	 * A callback's name, with the plugin, mu-plugin or theme that defines it.
+	 *
+	 * @since 2.9.3
+	 * @param mixed $callback Anything WP_Hook accepts.
+	 * @return string
+	 */
+	private function describe_callback($callback) {
+		$name       = '';
+		$reflection = null;
+
+		try {
+			if (is_string($callback)) {
+				$name = $callback;
+				if (false !== strpos($callback, '::')) {
+					list($class, $method) = explode('::', $callback, 2);
+					$reflection = new ReflectionMethod($class, $method);
+				} elseif (function_exists($callback)) {
+					$reflection = new ReflectionFunction($callback);
+				}
+			} elseif ($callback instanceof Closure) {
+				$name       = 'Closure';
+				$reflection = new ReflectionFunction($callback);
+			} elseif (is_array($callback) && 2 === count($callback)) {
+				$class      = is_object($callback[0]) ? get_class($callback[0]) : (string) $callback[0];
+				$name       = $class . '::' . $callback[1];
+				$reflection = new ReflectionMethod($class, $callback[1]);
+			} elseif (is_object($callback) && method_exists($callback, '__invoke')) {
+				$name       = get_class($callback) . '::__invoke';
+				$reflection = new ReflectionMethod($callback, '__invoke');
+			}
+		} catch (Exception $e) {
+			$reflection = null;
+		} catch (Throwable $e) {
+			// PHP 7+: an autoloader can throw an Error for a class that is
+			// gone. A missing label is better than a broken Site Health page.
+			$reflection = null;
+		}
+
+		$source = $reflection ? $this->describe_code_source($reflection->getFileName()) : '';
+
+		return ('' === $source) ? $name : sprintf('%1$s (%2$s)', $name, $source);
+	}
+
+	/**
+	 * Which plugin, mu-plugin or theme a file belongs to.
+	 *
+	 * Core files and anything unrecognised return '': for something like
+	 * __return_true, where it is defined says nothing about who added it.
+	 *
+	 * @since 2.9.3
+	 * @param string|false $file Absolute path.
+	 * @return string
+	 */
+	private function describe_code_source($file) {
+		if (!is_string($file) || '' === $file) {
+			return '';
+		}
+
+		$file  = wp_normalize_path($file);
+		$roots = array(
+			/* translators: %s: plugin folder or file name. */
+			array(__('plugin: %s', 'disable-comments'), defined('WP_PLUGIN_DIR') ? WP_PLUGIN_DIR : ''),
+			/* translators: %s: must-use plugin file name. */
+			array(__('mu-plugin: %s', 'disable-comments'), defined('WPMU_PLUGIN_DIR') ? WPMU_PLUGIN_DIR : ''),
+			/* translators: %s: theme folder name. */
+			array(__('theme: %s', 'disable-comments'), function_exists('get_theme_root') ? get_theme_root() : ''),
+		);
+
+		foreach ($roots as $pair) {
+			list($format, $root) = $pair;
+
+			if ('' === $root) {
+				continue;
+			}
+
+			$root = trailingslashit(wp_normalize_path($root));
+
+			if (0 === strpos($file, $root)) {
+				$relative = substr($file, strlen($root));
+				$parts    = explode('/', $relative);
+
+				return sprintf($format, $parts[0]);
+			}
+		}
+
+		return '';
+	}
+
+	/**
 	 * Drop WooCommerce's Reviews tab from the product page.
 	 *
 	 * Registered only while the review type is blocked. The tab renders both
@@ -2244,7 +2597,9 @@ class Disable_Comments {
 		// Note: WordPress does not have a formal comment type registration API,
 		// so this list is maintained manually based on common plugin usage.
 		$known_types = array(
-			'note' => __('Notes - WordPress 6.9+ (note)', 'disable-comments'),
+			// Reactions follow notes everywhere a type list is read; see
+			// with_companion_comment_types(). Said here so the choice is visible.
+			'note' => __('Notes and their reactions - WordPress 6.9+ (note, reaction)', 'disable-comments'),
 		);
 
 		// Offer reviews before any exist. Discovery is driven off rows already
@@ -2797,7 +3152,11 @@ class Disable_Comments {
 	 * @return int The count of comments matching allowed types
 	 */
 	private function count_allowed_comment_types($post_id) {
-		$allowed_types = $this->get_allowed_comment_types();
+		// Notes and their reactions are editor-only: core leaves them out of a
+		// post's comment count and its comment queries. Counting them here
+		// showed visitors "1 Comment" for a resolved note on a post with no
+		// public comments at all.
+		$allowed_types = array_values(array_diff($this->get_allowed_comment_types(), array('note', 'reaction')));
 		if (empty($allowed_types)) {
 			return 0;
 		}
@@ -3407,6 +3766,12 @@ class Disable_Comments {
 			// real template in place, so comment markup on the page is expected
 			// rather than a theme defeating us.
 			'preserved'         => !empty($this->options['show_existing_comments']) || $this->has_allowed_comment_types(),
+			// Whether these settings close this page. With comments_open above
+			// that tells "something reopened it" apart from "nothing closed it".
+			'disabled_here'     => is_singular() ? $this->is_disabled_for_post(get_queried_object_id()) : null,
+			// Read here rather than in the admin request that runs the scan:
+			// code that only hooks in on the front end is only visible here.
+			'overrides'         => $this->get_comment_status_overrides(),
 		);
 
 		echo "\n<!--disable-comments-scan:" . wp_json_encode($report) . ":disable-comments-scan-->\n";
@@ -3552,6 +3917,8 @@ class Disable_Comments {
 			'dummy_used'        => !empty($report['dummy_used']),
 			'preserved'         => !empty($report['preserved']),
 			'comments_open'     => isset($report['comments_open']) ? $report['comments_open'] : null,
+			'disabled_here'     => isset($report['disabled_here']) ? $report['disabled_here'] : null,
+			'overrides'         => (isset($report['overrides']) && is_array($report['overrides'])) ? array_values(array_map('strval', $report['overrides'])) : array(),
 			'markup_found'      => $found,
 			'theme'             => $theme ? $theme->get('Name') : '',
 			'theme_comments_php' => $this->locate_theme_comments_template(),
@@ -3608,6 +3975,26 @@ class Disable_Comments {
 		if (false === $scan['comments_open'] && !$has_markup) {
 			$scan['verdict'] = 'clean';
 			$scan['message'] = __('Comments are off on this page and your theme is respecting that. Nothing to fix.', 'disable-comments');
+
+			return $scan;
+		}
+
+		// These settings close this page, yet comments_open() came back true,
+		// so code that runs after this plugin reopened it. Checked before the
+		// "preserved" case: keeping existing comments visible does not open
+		// the form, so it explains markup on the page, not an open status.
+		if (true === $scan['comments_open'] && isset($scan['disabled_here']) && true === $scan['disabled_here']) {
+			$scan['verdict'] = 'reopened_by_other_code';
+
+			if (!empty($scan['overrides'])) {
+				$scan['message'] = sprintf(
+					/* translators: %s: comma-separated list of callbacks, e.g. "My_Forum::open_comments (plugin: my-forum)". */
+					__('Your settings close comments on this page, but other code reopens them after this plugin runs: %s. Visitors can see the comment form, but Disable Comments refuses anything submitted through it. Deactivate or reconfigure that code, or, if it should reopen comments here, let it through with the disable_comments_allow_submission filter.', 'disable-comments'),
+					implode(', ', $scan['overrides'])
+				);
+			} else {
+				$scan['message'] = __('Your settings close comments on this page, but other code reopens them after this plugin runs. Visitors can see the comment form, but Disable Comments refuses anything submitted through it. Look for a plugin or theme that filters comments_open or pings_open.', 'disable-comments');
+			}
 
 			return $scan;
 		}
@@ -3681,6 +4068,9 @@ class Disable_Comments {
 			'markup_outside_template' => 4,
 			'template_overridden'     => 5,
 			'theme_ignores_template'  => 6,
+			// Comments are being accepted, or would be without the submission
+			// guard: worse than anything a theme can do to the markup.
+			'reopened_by_other_code'  => 7,
 		);
 
 		return isset($order[$verdict]) ? $order[$verdict] : 0;
@@ -4376,12 +4766,74 @@ class Disable_Comments {
 				}
 			}
 
-			$this->apply_settings($this->get_form_array_escaped($_args), $is_network_ctx, $this->is_CLI);
+			$form_array = $this->get_form_array_escaped($_args);
+			$this->apply_settings($form_array, $is_network_ctx, $this->is_CLI);
+
+			if (!$this->is_CLI) {
+				$sharing_changed = $this->apply_usage_sharing_choice($form_array);
+				if (null !== $sharing_changed) {
+					wp_send_json_success(array('message' => $sharing_changed
+						? __('Settings saved. Usage data sharing is on.', 'disable-comments')
+						: __('Settings saved. Usage data sharing is off.', 'disable-comments')));
+					wp_die();
+				}
+			}
 		}
 		if (!$this->is_CLI) {
 			wp_send_json_success(array('message' => __('Saved', 'disable-comments')));
 			wp_die();
 		}
+	}
+
+	/**
+	 * Is the usage data sharing setting available on this screen?
+	 *
+	 * The setting follows the tracker: where the tracker is not loaded (a
+	 * network activation without sitewide settings) there is nothing to
+	 * report and nothing to switch.
+	 *
+	 * @return bool
+	 */
+	public function usage_sharing_available() {
+		return $this->tracker instanceof DisableComments_Plugin_Tracker && current_user_can('manage_options');
+	}
+
+	/**
+	 * Is usage data sharing on? Reads the stored consent, changes nothing.
+	 *
+	 * @return bool
+	 */
+	public function is_usage_sharing_enabled() {
+		return $this->tracker instanceof DisableComments_Plugin_Tracker && $this->tracker->is_sharing_enabled();
+	}
+
+	/**
+	 * Apply the "Usage Data Sharing" switch from a settings-screen save.
+	 *
+	 * Consent lives in the tracker's own option, not in this plugin's
+	 * settings, so it is handled here rather than in apply_settings(): that
+	 * is also reached by WP-CLI, the settings import and the Abilities API,
+	 * and none of those is an administrator choosing to share data.
+	 *
+	 * The caller has already verified the nonce and the capability for this
+	 * screen. Only a save that changes the stored choice does anything, so an
+	 * ordinary save of other settings leaves consent alone.
+	 *
+	 * @param array $form_array Parsed settings payload.
+	 * @return bool|null New state when it changed, null when nothing changed.
+	 */
+	private function apply_usage_sharing_choice($form_array) {
+		if (!isset($form_array['usage_data_sharing']) || !$this->usage_sharing_available()) {
+			return null;
+		}
+
+		$enabled = '1' === (string) $form_array['usage_data_sharing'];
+
+		if (!$this->tracker->set_sharing($enabled)) {
+			return null;
+		}
+
+		return $enabled;
 	}
 
 	/**
@@ -6130,6 +6582,23 @@ class Disable_Comments {
 			);
 		}
 
+		// The sentence above is the stored setting. Code that filters
+		// comments_open or pings_open after this plugin can reopen what it
+		// closes, and the form then shows on posts this section calls closed.
+		// Submissions are still refused (refuse_reopened_submission()), but a
+		// support reader needs to know the form is back, and why.
+		$overrides = ('none' !== $data['status'] || !empty($data['conditional_rules_enabled']))
+			? $this->get_comment_status_overrides()
+			: array();
+
+		if (!empty($overrides)) {
+			$status_description = sprintf(
+				/* translators: %s: sentence describing the comment settings. */
+				__('%s, but other code can reopen them (see Overridden By). Submissions to closed posts are still refused', 'disable-comments'),
+				$status_description
+			);
+		}
+
 		// Format site-wide settings value
 		$sitewide_settings_labels = array(
 			'enabled' => __('Enabled', 'disable-comments'),
@@ -6142,6 +6611,13 @@ class Disable_Comments {
 			'status' => array(
 				'label' => __('Comment Status', 'disable-comments'),
 				'value' => $status_description,
+			),
+			'overridden_by' => array(
+				'label' => __('Overridden By', 'disable-comments'),
+				'value' => !empty($overrides) ?
+					implode(', ', $overrides) :
+					__('None', 'disable-comments'),
+				'debug' => !empty($overrides) ? implode(', ', $overrides) : 'none',
 			),
 			'plugin_configured' => array(
 				'label' => __('Plugin Configured', 'disable-comments'),

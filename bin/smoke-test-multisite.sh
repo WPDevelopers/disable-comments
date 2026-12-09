@@ -51,6 +51,10 @@ echo "── Multisite: per-site permissions on a network export ─────
 "$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-network-export-caps.php"
 
 echo ""
+echo "── Multisite: settings screens close what they open ───────────"
+"$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-admin-markup.php"
+
+echo ""
 echo "── Multisite: uninstall clears every subsite ──────────────────"
 # Runs last: the per-site options live in each subsite's own options table, so
 # this executes the real uninstall.php and checks every site it walked.

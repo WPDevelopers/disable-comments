@@ -4,6 +4,15 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 This will be maintained from August 19, 2020 - @asif2bd
 
+= [2.9.3] - 2026-12-09 =
+* Compatible with WordPress 7.2
+* New Feature: Usage data sharing can now be turned on or off from the Settings tab, and the current choice is always shown there
+* Fixed: Emoji reactions on block editor notes (WordPress 7.2) now work wherever notes are allowed, and are no longer listed as deletable comments
+* Fixed: Editor notes no longer count toward a post's public comment count
+* Fixed: Comments stay closed when another plugin or theme tries to reopen them, and Site Health shows which code did it
+* Fixed: On WordPress 7.2 the admin footer no longer covers the settings screens on phones and small tablets
+* Minor bug fixes and improvements
+
 = [2.9.2] - 2026-11-19 =
 * Improved: WPML compatibility
 * Minor bug fixes and improvements

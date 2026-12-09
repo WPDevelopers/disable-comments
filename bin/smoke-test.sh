@@ -191,6 +191,10 @@ echo "── Scenario 25: xSpeed Cache tips ────────────
 "$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-xspeed-tips.php"
 
 echo ""
+echo "── Scenario 26: settings screen closes what it opens ──────────"
+"$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-admin-markup.php"
+
+echo ""
 echo "── Scenario 19: theme conflict scanner ────────────────────────"
 # The scanner makes the site request its own front end, so this scenario needs
 # a live HTTP server. It is started here and stopped afterwards; if it cannot
@@ -228,6 +232,16 @@ if ! dc_front_end_up; then
 fi
 
 "$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-theme-scanner.php"
+
+echo ""
+echo "── Scenario 28: comments reopened by other code stay closed ───"
+# Runs while the scanner's server is still up: its last check scans a page
+# that a real mu-plugin reopens. Seeded with comments disabled everywhere so
+# the per-post filters are registered at construct.
+"$WP" option update disable_comments_options \
+	"{\"db_version\":$DBV,\"remove_everywhere\":true,\"disabled_post_types\":[\"post\",\"page\",\"attachment\"]}" \
+	--format=json >/dev/null
+"$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-reopened-comments.php"
 
 if [ -n "$SCAN_SERVER_PID" ]; then
 	kill "$SCAN_SERVER_PID" 2>/dev/null || true
@@ -269,6 +283,15 @@ echo "── Scenario 11: allowed comment types survive every delete ───�
 "$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-delete-allowed-types.php"
 
 echo ""
+echo "── Scenario 29: note reactions follow notes ───────────────────"
+# Comments disabled everywhere and notes allowed before the plugin constructs,
+# so the REST lock is registered and the allowlist is what lets notes through.
+"$WP" option update disable_comments_options \
+	"{\"db_version\":$DBV,\"remove_everywhere\":true,\"disabled_post_types\":[\"post\",\"page\",\"attachment\"],\"allowed_comment_types\":[\"note\"]}" \
+	--format=json >/dev/null
+"$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-note-reactions.php"
+
+echo ""
 echo "── Scenario 20: comment types closed while comments stay open ─"
 # The blocklist has to be in place before the plugin constructs — its guards
 # are registered at plugins_loaded from the stored option — so it is seeded
@@ -302,6 +325,12 @@ echo "── Scenario 23: external services match the disclosure ─────
 # Intercepts every outbound request the opt-in usage tracker makes (nothing is
 # really sent) and checks it against the opt-in notice and readme (#164).
 "$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-external-services.php"
+
+echo ""
+echo "── Scenario 27: usage data sharing can be seen and changed ────"
+# Intercepts every outbound request (nothing is really sent). Checks the
+# Settings switch reads and writes only this plugin's consent (#88).
+"$WP" eval-file "$PLUGIN_DIR/tests/smoke/scenario-usage-sharing.php"
 
 echo ""
 echo "── Scenario 21: uninstall leaves nothing behind ───────────────"

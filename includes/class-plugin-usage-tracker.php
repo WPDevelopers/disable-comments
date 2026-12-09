@@ -43,6 +43,12 @@ if( ! class_exists('DisableComments_Plugin_Tracker') ) :
 		 */
 		public $recurrence = 'daily';
 		public $notice_options = [];
+		/**
+		 * Set when "No Thanks" was clicked on this request, so the page that
+		 * loads can say the choice was saved.
+		 * @var bool
+		 */
+		public $declined_now = false;
 		public $item_id = null;
 		public $disabled_wp_cron;
 		public $enable_self_cron;
@@ -254,6 +260,49 @@ if( ! class_exists('DisableComments_Plugin_Tracker') ) :
 				return true;
 			}
 			return false;
+		}
+		/**
+		 * Is usage data sharing on for this plugin?
+		 *
+		 * Reads the stored consent only. Nothing is written and nothing is
+		 * sent, so rendering a screen that shows the state cannot change it.
+		 *
+		 * @return bool
+		 */
+		public function is_sharing_enabled() {
+			$allow_tracking = get_option( 'wpins_allow_tracking' );
+			return is_array( $allow_tracking ) && isset( $allow_tracking[ $this->plugin_name ] );
+		}
+		/**
+		 * Turn usage data sharing on or off for this plugin, as an explicit
+		 * choice made by an administrator.
+		 *
+		 * Turning it on does what "Sure, I'd like to help" does: store consent,
+		 * schedule the daily report and send the first one. Turning it off
+		 * removes this plugin's consent, which do_tracking() and
+		 * deactivate_this_plugin() both check, so no further report is sent.
+		 * The scheduled event is left alone: its hook is shared with other
+		 * plugins built on this tracker, and clearing it would stop their
+		 * reports too. Either way the opt-in notice is not shown again.
+		 *
+		 * Only this plugin's entries are touched. wpins_allow_tracking and
+		 * wpins_block_notice are shared by every plugin using this tracker.
+		 *
+		 * @param bool $enabled True to share, false to stop.
+		 * @return bool Whether the stored choice changed.
+		 */
+		public function set_sharing( $enabled ) {
+			$enabled = (bool) $enabled;
+			if ( $enabled === $this->is_sharing_enabled() ) {
+				return false;
+			}
+			$this->set_is_tracking_allowed( $enabled, $this->plugin_name );
+			$this->update_block_notice( $this->plugin_name );
+			if ( $enabled ) {
+				$this->schedule_tracking();
+				$this->do_tracking( true );
+			}
+			return true;
 		}
 		/**
 		 * Set a flag in DB If tracking is allowed.
@@ -603,6 +652,10 @@ if( ! class_exists('DisableComments_Plugin_Tracker') ) :
 			if( ! isset( $this->notice_options['notice'] ) ) {
 				return;
 			}
+			if ( $this->declined_now ) {
+				$this->declined_notice();
+				return;
+			}
 			/**
 			 * Check is allowed or blocked for notice.
 			 */
@@ -662,6 +715,36 @@ if( ! class_exists('DisableComments_Plugin_Tracker') ) :
 			<?php
 		}
 		/**
+		 * Confirm a "No Thanks" click. Shown once, on the page the click loads,
+		 * where the opt-in notice used to be. The notice is gone for good after
+		 * that click, so without this the choice is made in silence.
+		 *
+		 * @return void
+		 */
+		public function declined_notice() {
+			if ( ! current_user_can( 'manage_options' ) ) {
+				return;
+			}
+			$this->declined_now = false;
+			$settings_url = isset( $this->notice_options['settings_url'] ) ? $this->notice_options['settings_url'] : '';
+			?>
+			<div class="notice notice-success is-dismissible dc-usage-sharing-saved" role="status">
+				<p>
+					<?php esc_html_e( 'Your preference has been saved. Usage data sharing is off.', 'disable-comments' ); ?>
+					<?php if ( $settings_url ) : ?>
+						<?php
+						printf(
+							/* translators: %s: link to the Disable Comments Settings tab. */
+							esc_html__( 'You can change this any time under %s.', 'disable-comments' ),
+							'<a href="' . esc_url( $settings_url ) . '">' . esc_html__( 'Disable Comments Settings', 'disable-comments' ) . '</a>'
+						);
+						?>
+					<?php endif; ?>
+				</p>
+			</div>
+			<?php
+		}
+		/**
 		 * Set all notice options to customized notice.
 		 *
 		 * @since 3.0.0
@@ -709,6 +792,9 @@ if( ! class_exists('DisableComments_Plugin_Tracker') ) :
 				} else {
 					$this->set_is_tracking_allowed( false, $plugin );
 					$this->update_block_notice( $plugin );
+					// Rendered by notice() on this same page load, in place
+					// of the opt-in notice that has just been dismissed.
+					$this->declined_now = true;
 				}
 			}
 		}

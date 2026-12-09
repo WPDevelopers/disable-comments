@@ -370,6 +370,63 @@ if ( ! defined( 'ABSPATH' ) ) {
     </div>
 <?php endif; ?>
 
+<?php if ($this->usage_sharing_available()):
+    $dc_sharing_on = $this->is_usage_sharing_enabled(); ?>
+    <!-- Usage data sharing -->
+    <div class="disable__comment__option mb50" role="group" aria-labelledby="usage-sharing-heading">
+        <h3 id="usage-sharing-heading" class="title">
+            <?php esc_html_e('Usage Data Sharing', 'disable-comments'); ?>
+        </h3>
+        <p class="subtitle">
+            <?php esc_html_e('Whether this site shares usage data with WPDeveloper. This shows the choice saved from the opt-in notice, and you can change it here at any time.', 'disable-comments'); ?>
+        </p>
+
+        <div id="usage_sharing_wrapper" class="disable_option dc-text__block mb30 mt30">
+            <div class="dissable__switch__item">
+                <input type="hidden" name="usage_data_sharing" value="0">
+                <input type="checkbox"
+                    name="usage_data_sharing"
+                    id="usage_data_sharing"
+                    value="1"
+                    aria-describedby="usage-sharing-status usage-sharing-description"
+                    <?php checked($dc_sharing_on); ?>>
+
+                <label for="usage_data_sharing">
+                    <span class="switch" role="presentation" tabindex="0">
+                        <span class="switch__text on" aria-hidden="true"><?php esc_html_e('On', 'disable-comments'); ?></span>
+                        <span class="switch__text off" aria-hidden="true"><?php esc_html_e('Off', 'disable-comments'); ?></span>
+                    </span>
+                    <?php esc_html_e('Share usage data with WPDeveloper', 'disable-comments'); ?>
+                </label>
+            </div>
+
+            <p id="usage-sharing-status" class="disable__option__description" aria-live="polite">
+                <strong>
+                    <?php echo $dc_sharing_on
+                        ? esc_html__('Saved setting: On. Usage data is being shared.', 'disable-comments')
+                        : esc_html__('Saved setting: Off. No usage data is sent.', 'disable-comments'); ?>
+                </strong>
+            </p>
+
+            <p id="usage-sharing-description" class="disable__option__description">
+                <?php
+                printf(
+                    /* translators: 1: service host name, 2: privacy policy link. */
+                    esc_html__('When this is on, the plugin sends a report to WPInsight (%1$s), WPDeveloper\'s usage-analytics service, once when you turn it on and then about once a day, and again when the plugin is deactivated. When it is off, nothing is sent. %2$s', 'disable-comments'),
+                    'send.wpinsight.com',
+                    '<a href="' . esc_url('https://wpinsight.com/privacy-policy/') . '" target="_blank" rel="noopener noreferrer">' . esc_html__('Privacy Policy', 'disable-comments') . '</a>'
+                );
+                ?>
+            </p>
+
+            <details class="mt10">
+                <summary class="disable__option__description"><?php esc_html_e('What is sent', 'disable-comments'); ?></summary>
+                <p class="disable__option__description"><?php echo wp_kses_post($this->tracker->notice_options['extra_notice']); ?></p>
+            </details>
+        </div>
+    </div>
+<?php endif; ?>
+
     <!-- Save Button -->
     <button type="submit"
         class="button button__success button__fade"

@@ -1,11 +1,11 @@
-=== Disable Comments ===
+=== Disable Comments - Remove Comments & Stop Spam [Multi-Site Support] ===
 Contributors: Asif2BD, priyomukul, wpdevteam, re_enter_rupok, alimuzzamanalim, solarissmoke, garrett-eclipse
 Donate link: https://wpdeveloper.com/
 Tags: Disable Comments, Stop Spam, Delete Comments, Remove Comments, Comments
 Requires at least: 5.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.0
-Stable tag: 2.9.2
+Stable tag: 2.9.3
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -279,6 +279,15 @@ The "Still Seeing a Comment Form?" check on the plugin's settings page also requ
 The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 This will be maintained from August 19, 2020 - @asif2bd
+
+= [2.9.3] - 2026-12-09 =
+* Compatible with WordPress 7.2
+* New Feature: Usage data sharing can now be turned on or off from the Settings tab, and the current choice is always shown there
+* Fixed: Emoji reactions on block editor notes (WordPress 7.2) now work wherever notes are allowed, and are no longer listed as deletable comments
+* Fixed: Editor notes no longer count toward a post's public comment count
+* Fixed: Comments stay closed when another plugin or theme tries to reopen them, and Site Health shows which code did it
+* Fixed: On WordPress 7.2 the admin footer no longer covers the settings screens on phones and small tablets
+* Minor bug fixes and improvements
 
 = [2.9.2] - 2026-11-19 =
 * Improved: WPML compatibility

@@ -334,6 +334,16 @@ jQuery(document).ready(function ($) {
 				if (response.success) {
 					saveBtn.html(__("Save Settings", "disable-comments"));
 					jQuery(document).trigger('disableComments:saved');
+					// The status line under Usage Data Sharing describes what is
+					// stored, so it only changes once the save has gone through.
+					var sharing = jQuery("#usage_data_sharing");
+					if (sharing.length) {
+						jQuery("#usage-sharing-status strong").text(
+							sharing.is(":checked")
+								? __("Saved setting: On. Usage data is being shared.", "disable-comments")
+								: __("Saved setting: Off. No usage data is sent.", "disable-comments")
+						);
+					}
 					Swal.fire({
 						icon: "success",
 						title: response.data.message,

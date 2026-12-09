@@ -98,3 +98,5 @@ if ( ! defined( 'ABSPATH' ) ) {
                 <?php include DC_PLUGIN_VIEWS_PATH . 'partials/_footer.php'; ?>
             </div>
         </div>
+    </div>
+</div>
