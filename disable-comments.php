@@ -1704,8 +1704,8 @@ class Disable_Comments {
 				if (post_type_supports($type, 'comments')) {
 					$this->modified_types[] = $type;
 					// Keep comments support if show_existing_comments is enabled
-					// or if there are allowed comment types that need to be displayed
-					if (empty($this->options['show_existing_comments']) && !$this->has_allowed_comment_types()) {
+					// or if standard comments are in the allowlist.
+					if (empty($this->options['show_existing_comments']) && !$this->is_comment_type_allowed('comment')) {
 						remove_post_type_support($type, 'comments');
 					}
 					remove_post_type_support($type, 'trackbacks');
