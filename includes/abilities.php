@@ -68,6 +68,9 @@ function disable_comments_register_abilities() {
 			'category'            => 'disable-comments',
 			'execute_callback'    => 'disable_comments_ability_get_status',
 			'permission_callback' => 'disable_comments_ability_get_status_permission',
+			'input_schema'        => array(
+				'type' => 'object',
+			),
 			'output_schema'       => disable_comments_ability_get_status_schema(),
 			'meta'                => array(
 				// Reading settings never changes them, so this is safe for an
